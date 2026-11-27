@@ -5,6 +5,8 @@
 # plasma-apply-colorscheme would generate in a full Plasma session.
 [General]
 ColorScheme=TokyoNight
+TerminalApplication=kitty
+TerminalService=kitty.desktop
 
 [Icons]
 Theme=breeze-dark

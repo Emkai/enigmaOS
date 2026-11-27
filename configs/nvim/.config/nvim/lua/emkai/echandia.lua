@@ -14,17 +14,31 @@ local BUILD_MODES = {
         { key = "firmware",   label = "Firmware (CI image)" },
     },
     sil = {
-        { key = "full_stack",    label = "Full stack: bms+escu+sil+tools + pin .env" },
+        { key = "full_stack",    label = "Full stack: bms|bcu+escu+sil+tools + pin .env" },
         { key = "sil_and_tools", label = "SIL images + tools" },
         { key = "sil_images",    label = "SIL images only" },
         { key = "tools",         label = "Tools only (ebms/escu/scu generators)" },
         { key = "bundle",        label = "Release bundle (native arch, .env pins)" },
         { key = "bundle_local",  label = "Release bundle (fully local: deploy_sil + bundle)" },
     },
+    bcu = {
+        { key = "boxe",  label = "Boxe: 10.20.6.10 inside a docker network" },
+        { key = "local", label = "Local: this host owns 10.20.6.10" },
+    },
 }
 
 local function notify_err(msg)
     vim.notify(msg, vim.log.levels.ERROR)
+end
+
+local function default_bcu_dir()
+    local cwd = vim.fn.getcwd()
+    for _, dir in ipairs({ cwd, vim.fn.fnamemodify(cwd, ":h") }) do
+        if vim.fn.isdirectory(dir .. "/bcu/cmd") == 1 then
+            return dir .. "/bcu"
+        end
+    end
+    return vim.fn.expand("~/src/BCU")
 end
 
 function M.detect_repo()
@@ -85,7 +99,7 @@ end
 -- (version and build mode are per-repo). Build mode is a vim.ui.select over
 -- BUILD_MODES, everything else a free-text vim.ui.input.
 local CONFIGS = {
-    { kind = "build_mode", repos = { "bms", "escu", "sil" } },
+    { kind = "build_mode", repos = { "bms", "escu", "sil", "bcu" } },
     { var = "echandia_deploy_host", prompt = "Deploy host: ", default = "", repos = { "bms", "escu" } },
     { var = "echandia_deploy_arch", prompt = "Arch: ", default = "amd64", repos = { "bms", "escu" } },
     {
@@ -113,12 +127,27 @@ local CONFIGS = {
     { var = "echandia_escu_hw", prompt = "EScu hardware type (-w, e.g. 10 = s05 | none): ", default = "none", repos = { "escu", "sil" } },
     { var = "echandia_module_type", prompt = "Module type (23ah | 20ah | 26ah | 155ah): ", default = "23ah", repos = { "bms", "sil" } },
     { var = "echandia_escu_builder_image", prompt = "Firmware builder image (-i | none): ", default = "none", repos = { "escu" } },
+    { var = "echandia_escu_dummy_data", prompt = "Firmware dummy data (--dummy-data): ", default = "false", repos = { "escu" } },
     { var = "echandia_module_sim", prompt = "Module simulator (lumped | cell): ", default = "lumped", repos = { "escu", "sil" } },
     { var = "echandia_ch1", prompt = "CMUs on CAN channel 1 (0..28 | none): ", default = "none", repos = { "bms", "sil" } },
     { var = "echandia_ch2", prompt = "CMUs on CAN channel 2 (0..28 | none): ", default = "none", repos = { "bms", "sil" } },
     { var = "echandia_sil_boxe", prompt = "Box mode subnet 10.10.10.0/24 (--boxe): ", default = "false", repos = { "sil" } },
     { var = "echandia_sil_password", prompt = "SIL password: ", default = "", repos = { "sil" } },
+    { var = "echandia_sil_stack", prompt = "BMS side (ebms | bcu): ", default = "ebms", repos = { "sil" } },
+    { var = "echandia_sil_bcu_dir", prompt = "BCU checkout: ", default = default_bcu_dir, repos = { "sil" } },
 }
+
+local function ensure_sil_stack(cb)
+    M.ensure_var("echandia_sil_stack", "BMS side (ebms | bcu): ", "ebms", function(stack)
+        if stack ~= "bcu" then
+            cb(stack, nil)
+            return
+        end
+        M.ensure_var("echandia_sil_bcu_dir", "BCU checkout: ", default_bcu_dir(), function(dir)
+            cb(stack, (vim.fn.fnamemodify(dir, ":p"):gsub("/$", "")))
+        end)
+    end)
+end
 
 local function builder_image_flag()
     local img = vim.g.echandia_escu_builder_image
@@ -128,10 +157,25 @@ local function builder_image_flag()
     return " -i " .. vim.fn.shellescape(img)
 end
 
+local function firmware_flags()
+    local flags = builder_image_flag()
+    if vim.g.echandia_escu_dummy_data == "true" then
+        flags = flags .. " --dummy-data"
+    end
+    return flags
+end
+
+local function resolve(v)
+    if type(v) == "function" then
+        return v()
+    end
+    return v
+end
+
 local function config_spec(var)
     for _, c in ipairs(CONFIGS) do
         if c.var == var then
-            return { var, c.prompt, c.default }
+            return { var, c.prompt, resolve(c.default) }
         end
     end
 end
@@ -178,7 +222,7 @@ function M.configure()
         local varname = type(cfg.var) == "function" and cfg.var(repo) or cfg.var
         local prompt = type(cfg.prompt) == "function" and cfg.prompt(repo) or cfg.prompt
         vim.ui.input(
-            { prompt = prompt, default = vim.g[varname] or cfg.default },
+            { prompt = prompt, default = vim.g[varname] or resolve(cfg.default) },
             function(v)
                 if v == nil then
                     return
@@ -324,7 +368,7 @@ function M.deploy()
                     if arch then
                         cmd = cmd .. " -a " .. vim.fn.shellescape(arch)
                     else
-                        cmd = cmd .. builder_image_flag()
+                        cmd = cmd .. firmware_flags()
                     end
                 end
                 M.run_in_float(cmd, function()
@@ -376,7 +420,9 @@ function M.build(after)
     end
 
     if repo == "bcu" then
-        run_build(string.format("%s/build_bcu.sh -s %s", SCRIPTS_DIR, vim.fn.shellescape(cwd)))
+        M.ensure_build_mode("bcu", function()
+            run_build(string.format("%s/build_bcu.sh -s %s", SCRIPTS_DIR, vim.fn.shellescape(cwd)))
+        end)
     elseif repo == "bms" then
         M.ensure_build_mode("bms", function(mode)
             local version_var = "echandia_bms_version"
@@ -468,16 +514,24 @@ function M.build(after)
                 -- Full stack: build bms+escu+sil+tools images and pin
                 -- <workspace>/sil/.env to the locally-built images (deploy_sil.sh).
                 if mode == "full_stack" then
-                    if not workspace then
-                        notify_err("Not in a feature workspace (need bms/, escu/, sil/ siblings)")
-                        return
-                    end
-                    run_build(string.format(
-                        "%s/deploy_sil.sh -s %s -v %s -l",
-                        SCRIPTS_DIR,
-                        vim.fn.shellescape(workspace),
-                        vim.fn.shellescape(version)
-                    ), bump)
+                    ensure_sil_stack(function(_, bcu_dir)
+                        local root = bcu_dir and M.detect_workspace_root({ "escu", "sil" }) or workspace
+                        if not root then
+                            notify_err(bcu_dir and "Not in a feature workspace (need escu/, sil/ siblings)"
+                                or "Not in a feature workspace (need bms/, escu/, sil/ siblings)")
+                            return
+                        end
+                        local cmd = string.format(
+                            "%s/deploy_sil.sh -s %s -v %s -l",
+                            SCRIPTS_DIR,
+                            vim.fn.shellescape(root),
+                            vim.fn.shellescape(version)
+                        )
+                        if bcu_dir then
+                            cmd = cmd .. " -b " .. vim.fn.shellescape(bcu_dir)
+                        end
+                        run_build(cmd, bump)
+                    end)
                     return
                 end
                 local parts = {}
@@ -539,7 +593,7 @@ function M.build(after)
                     "%s/build_escu.sh -s %s%s",
                     SCRIPTS_DIR,
                     vim.fn.shellescape(cwd),
-                    builder_image_flag()
+                    firmware_flags()
                 )
                 run_build(cmd)
             end
@@ -563,12 +617,16 @@ end
 -- Find the feature workspace root (a dir containing bms/, escu/, sil/ siblings).
 -- Looks at cwd, then cwd/.. — so this works whether you're at the workspace
 -- root or inside one of the sibling repos.
-function M.detect_workspace_root()
+function M.detect_workspace_root(required)
+    required = required or { "bms", "escu", "sil" }
     local cwd = vim.fn.getcwd()
     local function has_all(dir)
-        return vim.fn.isdirectory(dir .. "/bms") == 1
-            and vim.fn.isdirectory(dir .. "/escu") == 1
-            and vim.fn.isdirectory(dir .. "/sil") == 1
+        for _, sub in ipairs(required) do
+            if vim.fn.isdirectory(dir .. "/" .. sub) == 0 then
+                return false
+            end
+        end
+        return true
     end
     if has_all(cwd) then
         return cwd
@@ -708,47 +766,58 @@ function M.launch_sil()
         config_spec("echandia_sil_boxe"),
         config_spec("echandia_sil_password"),
     }, function(vals)
-        local cmd = string.format(
-            "cd %s && { ./teardown.sh || true; } && ./setup.sh -s %s --password %s --module-type %s",
-            vim.fn.shellescape(sil_dir),
-            vim.fn.shellescape(tostring(vals.echandia_scus)),
-            vim.fn.shellescape(vals.echandia_sil_password),
-            vim.fn.shellescape(vals.echandia_module_type)
-        )
-        local hw = vals.echandia_escu_hw
-        if hw ~= "none" and hw ~= "" then
-            cmd = cmd .. " -w " .. vim.fn.shellescape(hw)
-        end
-        local sim = vals.echandia_module_sim
-        if sim ~= "lumped" and sim ~= "" then
-            cmd = cmd .. " --module-sim " .. vim.fn.shellescape(sim)
-        end
-        local ch1 = vals.echandia_ch1
-        if ch1 ~= "none" and ch1 ~= "" then
-            cmd = cmd .. " --ch1 " .. vim.fn.shellescape(ch1)
-        end
-        local ch2 = vals.echandia_ch2
-        if ch2 ~= "none" and ch2 ~= "" then
-            cmd = cmd .. " --ch2 " .. vim.fn.shellescape(ch2)
-        end
-        if vals.echandia_sil_boxe == "true" then
-            cmd = cmd .. " --boxe"
-        end
-        M.run_in_float(cmd)
+        ensure_sil_stack(function(stack, bcu_dir)
+            local cmd = string.format(
+                "cd %s && { ./teardown.sh || true; } && ./setup.sh -s %s --password %s --module-type %s",
+                vim.fn.shellescape(sil_dir),
+                vim.fn.shellescape(tostring(vals.echandia_scus)),
+                vim.fn.shellescape(vals.echandia_sil_password),
+                vim.fn.shellescape(vals.echandia_module_type)
+            )
+            local hw = vals.echandia_escu_hw
+            if hw ~= "none" and hw ~= "" then
+                cmd = cmd .. " -w " .. vim.fn.shellescape(hw)
+            end
+            local sim = vals.echandia_module_sim
+            if sim ~= "lumped" and sim ~= "" then
+                cmd = cmd .. " --module-sim " .. vim.fn.shellescape(sim)
+            end
+            local ch1 = vals.echandia_ch1
+            if ch1 ~= "none" and ch1 ~= "" then
+                cmd = cmd .. " --ch1 " .. vim.fn.shellescape(ch1)
+            end
+            local ch2 = vals.echandia_ch2
+            if ch2 ~= "none" and ch2 ~= "" then
+                cmd = cmd .. " --ch2 " .. vim.fn.shellescape(ch2)
+            end
+            if vals.echandia_sil_boxe == "true" then
+                cmd = cmd .. " --boxe"
+            end
+            if bcu_dir then
+                cmd = cmd .. " --stack " .. stack .. " --bcu " .. vim.fn.shellescape(bcu_dir)
+            end
+            M.run_in_float(cmd)
+        end)
     end)
 end
 
-function M.launch_bcu(extra)
-    M.run_in_float(string.format(
+local function bcu_cmd(extra)
+    return string.format(
         "%s/launch_bcu.sh -s %s%s",
         SCRIPTS_DIR,
         vim.fn.shellescape(vim.fn.getcwd()),
-        extra or ""
-    ))
+        extra
+    )
+end
+
+function M.launch_bcu()
+    M.ensure_build_mode("bcu", function(mode)
+        M.run_in_float(bcu_cmd(" -m " .. vim.fn.shellescape(mode)))
+    end)
 end
 
 function M.stop_bcu()
-    M.launch_bcu(" -x")
+    M.run_in_float(bcu_cmd(" -x"))
 end
 
 function M.launch()
@@ -852,7 +921,7 @@ M.keymaps = {
     { lhs = "eL", fn = M.build_and_launch,  repos = { "bms", "escu", "sil", "bcu" }, desc = "Echandia build and launch" },
     { lhs = "eg", fn = M.generate_embedded, repos = { "bms", "escu" },        desc = "Echandia generate embedded" },
     { lhs = "en", fn = M.generate_nswag,    repos = { "bms" },                desc = "Echandia generate nswag (bms)" },
-    { lhs = "es", fn = M.configure,         repos = { "bms", "escu", "sil" }, desc = "Echandia settings (walk all configs)" },
+    { lhs = "es", fn = M.configure,         repos = { "bms", "escu", "sil", "bcu" }, desc = "Echandia settings (walk all configs)" },
     { lhs = "ek", fn = M.stop_bcu,          repos = { "bcu" },                desc = "Echandia stop stack (bcu)" },
 }
 

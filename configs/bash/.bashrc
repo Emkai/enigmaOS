@@ -56,3 +56,4 @@ for _stt_lib in "$HOME"/.local/share/pipx/venvs/whisper-ctranslate2/lib/python3.
 done
 unset _stt_lib
 export LD_LIBRARY_PATH
+export PATH="$HOME/flutter/bin:$PATH"
