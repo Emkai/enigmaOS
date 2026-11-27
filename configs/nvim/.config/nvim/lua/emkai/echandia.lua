@@ -27,6 +27,32 @@ local BUILD_MODES = {
     },
 }
 
+local BUILD_FLAGS = {
+    { "DUMMY_DATA", "dummy data instead of real measurements" },
+    { "IGNORE_CONTACTOR_ALARMS", "ignore contactor alarms" },
+    { "IGNORE_MCCB_ALARMS", "ignore MCCB alarms" },
+    { "IGNORE_HW_WDT_ALARMS", "ignore hardware watchdog alarms" },
+    { "IGNORE_TOSHIBA_COMM_ALARMS", "ignore Toshiba comm alarms" },
+    { "IGNORE_SERVICE_DISCONNECT_ALARMS", "ignore service disconnect alarms" },
+    { "IGNORE_TEMPERATURE_ALARMS", "ignore temperature alarms" },
+    { "IGNORE_CURRENT_SENSOR_ALARMS", "ignore current sensor alarms" },
+    { "IGNORE_ISOLATION_MONITOR_ALARMS", "ignore isolation monitor alarms" },
+    { "IGNORE_ISOLATION_MONITOR_RESISTANCE_ALARMS", "ignore isolation resistance alarms" },
+}
+
+local function build_flags_prompt()
+    local lines = { "Firmware build flags, bit 0 = rightmost digit:" }
+    for i, f in ipairs(BUILD_FLAGS) do
+        table.insert(lines, string.format("  %d  %s", i - 1, f[2]))
+    end
+    table.insert(lines, "Flags: ")
+    return table.concat(lines, "\n")
+end
+
+local function valid_build_flags(v)
+    return v:match("^[01]+$") ~= nil and #v <= #BUILD_FLAGS
+end
+
 local function notify_err(msg)
     vim.notify(msg, vim.log.levels.ERROR)
 end
@@ -127,7 +153,7 @@ local CONFIGS = {
     { var = "echandia_escu_hw", prompt = "EScu hardware type (-w, e.g. 10 = s05 | none): ", default = "none", repos = { "escu", "sil" } },
     { var = "echandia_module_type", prompt = "Module type (23ah | 20ah | 26ah | 155ah): ", default = "23ah", repos = { "bms", "sil" } },
     { var = "echandia_escu_builder_image", prompt = "Firmware builder image (-i | none): ", default = "none", repos = { "escu" } },
-    { var = "echandia_escu_dummy_data", prompt = "Firmware dummy data (--dummy-data): ", default = "false", repos = { "escu" } },
+    { var = "echandia_escu_build_flags", prompt = build_flags_prompt, default = "0", repos = { "escu" }, valid = valid_build_flags },
     { var = "echandia_module_sim", prompt = "Module simulator (lumped | cell): ", default = "lumped", repos = { "escu", "sil" } },
     { var = "echandia_ch1", prompt = "CMUs on CAN channel 1 (0..28 | none): ", default = "none", repos = { "bms", "sil" } },
     { var = "echandia_ch2", prompt = "CMUs on CAN channel 2 (0..28 | none): ", default = "none", repos = { "bms", "sil" } },
@@ -159,8 +185,11 @@ end
 
 local function firmware_flags()
     local flags = builder_image_flag()
-    if vim.g.echandia_escu_dummy_data == "true" then
-        flags = flags .. " --dummy-data"
+    local bits = (vim.g.echandia_escu_build_flags or ""):reverse()
+    for i, f in ipairs(BUILD_FLAGS) do
+        if bits:sub(i, i) == "1" then
+            flags = flags .. " -F " .. f[1]
+        end
     end
     return flags
 end
@@ -225,6 +254,12 @@ function M.configure()
             { prompt = prompt, default = vim.g[varname] or resolve(cfg.default) },
             function(v)
                 if v == nil then
+                    return
+                end
+                if v ~= "" and cfg.valid and not cfg.valid(v) then
+                    notify_err("Invalid value: " .. v)
+                    i = i - 1
+                    next_step()
                     return
                 end
                 if v ~= "" then
@@ -334,6 +369,48 @@ function M.run_in_float(cmd, on_success)
     return close
 end
 
+local function is_bcu_repo(dir)
+    return vim.fn.isdirectory(dir .. "/cmd/udp-bridge") == 1
+        and vim.fn.filereadable(dir .. "/deploy/setup.sh") == 1
+end
+
+local function with_bcu_target(cb)
+    local sibling = vim.fn.fnamemodify(vim.fn.getcwd(), ":h") .. "/bcu"
+    if is_bcu_repo(sibling) then
+        cb(sibling)
+        return
+    end
+    vim.ui.input({ prompt = "BCU checkout: ", default = vim.g.echandia_deploy_bcu_dir or "", completion = "dir" }, function(input)
+        if not input or input == "" then
+            return
+        end
+        local dir = (vim.fn.fnamemodify(vim.fn.expand(input), ":p"):gsub("/$", ""))
+        if not is_bcu_repo(dir) then
+            notify_err("Not a bcu repo: " .. dir)
+            return
+        end
+        vim.g.echandia_deploy_bcu_dir = dir
+        cb(dir)
+    end)
+end
+
+local function deploy_escu_to_bcu(cwd, version_var)
+    with_bcu_target(function(bcu_dir)
+        M.ensure_var(version_var, "Version (escu): ", "99.99.99.01", function(version)
+            local cmd = string.format(
+                "%s/deploy_escu.sh bcu -s %s -v %s -t fw -b %s",
+                SCRIPTS_DIR,
+                vim.fn.shellescape(cwd),
+                vim.fn.shellescape(version),
+                vim.fn.shellescape(bcu_dir)
+            ) .. firmware_flags()
+            M.run_in_float(cmd, function()
+                M.bump_version(version_var)
+            end)
+        end)
+    end)
+end
+
 function M.deploy()
     local repo = M.detect_repo()
     if repo ~= "bms" and repo ~= "escu" then
@@ -344,6 +421,10 @@ function M.deploy()
     local version_var = "echandia_" .. repo .. "_version"
 
     M.ensure_var("echandia_deploy_host", "Deploy host: ", "", function(host)
+        if host == "bcu" and repo == "escu" then
+            deploy_escu_to_bcu(cwd, version_var)
+            return
+        end
         local function run_with_version(arch, deploy_type)
             M.ensure_var(version_var, "Version (" .. repo .. "): ", "99.99.99.01", function(version)
                 local cmd
