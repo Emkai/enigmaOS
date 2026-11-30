@@ -16,27 +16,12 @@ docker_try() {
     fi
 }
 
-docker_sudo() {
-    if sudo -n true 2>/dev/null; then
-        docker_try sudo -n "$@"
-        return
-    fi
-    local pw
-    pw="$(qs_menu_password "sudo password")"
-    [[ -z "$pw" ]] && return 1
-    local out
-    if ! out=$(printf '%s\n' "$pw" | sudo -S -p '' "$@" 2>&1); then
-        docker_notify "${out:-$* failed}"
-        return 1
-    fi
-}
-
 docker_service_start() {
-    docker_sudo systemctl start docker.socket docker.service
+    docker_try systemctl start docker.socket docker.service
 }
 
 docker_service_stop() {
-    docker_sudo systemctl stop docker.service docker.socket
+    docker_try systemctl stop docker.service docker.socket
 }
 
 docker_term() {
