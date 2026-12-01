@@ -37,3 +37,4 @@ text/markdown=nvim-kitty.desktop
 text/x-shellscript=nvim-kitty.desktop
 application/x-shellscript=nvim-kitty.desktop
 x-scheme-handler/rpi-imager=com.raspberrypi.rpi-imager-uri-handler.desktop
+x-scheme-handler/cloud.echandia.connect=cloud.echandia.connect.desktop

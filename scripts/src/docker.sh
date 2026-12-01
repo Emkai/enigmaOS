@@ -17,11 +17,11 @@ docker_try() {
 }
 
 docker_service_start() {
-    docker_try systemctl start docker.socket docker.service
+    docker_try systemctl start docker.socket && docker_try systemctl start docker.service
 }
 
 docker_service_stop() {
-    docker_try systemctl stop docker.service docker.socket
+    docker_try systemctl stop docker.service && docker_try systemctl stop docker.socket
 }
 
 docker_term() {

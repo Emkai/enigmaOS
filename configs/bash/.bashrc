@@ -57,3 +57,4 @@ done
 unset _stt_lib
 export LD_LIBRARY_PATH
 export PATH="$HOME/flutter/bin:$PATH"
+alias rpi-imager='sudo --preserve-env=WAYLAND_DISPLAY,XDG_RUNTIME_DIR rpi-imager'
