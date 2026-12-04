@@ -126,8 +126,8 @@ end
 -- BUILD_MODES, everything else a free-text vim.ui.input.
 local CONFIGS = {
     { kind = "build_mode", repos = { "bms", "escu", "sil", "bcu" } },
-    { var = "echandia_deploy_host", prompt = "Deploy host: ", default = "", repos = { "bms", "escu" } },
-    { var = "echandia_deploy_arch", prompt = "Arch: ", default = "amd64", repos = { "bms", "escu" } },
+    { var = "echandia_deploy_host", prompt = "Deploy host: ", default = "", repos = { "bms", "escu", "bcu" } },
+    { var = "echandia_deploy_arch", prompt = "Arch: ", default = "amd64", repos = { "bms", "escu", "bcu" } },
     {
         var = function(repo) return "echandia_" .. repo .. "_version" end,
         prompt = function(repo) return "Deploy version (" .. repo .. "): " end,
@@ -161,6 +161,7 @@ local CONFIGS = {
     { var = "echandia_sil_password", prompt = "SIL password: ", default = "", repos = { "sil" } },
     { var = "echandia_sil_stack", prompt = "BMS side (ebms | bcu): ", default = "ebms", repos = { "sil" } },
     { var = "echandia_sil_bcu_dir", prompt = "BCU checkout: ", default = default_bcu_dir, repos = { "sil" } },
+    { var = "echandia_bcu_dev_accounts", prompt = "HMI dev accounts, -tags dev (true | false): ", default = "true", repos = { "bcu" } },
 }
 
 local function ensure_sil_stack(cb)
@@ -411,13 +412,37 @@ local function deploy_escu_to_bcu(cwd, version_var)
     end)
 end
 
+local function deploy_bcu(cwd)
+    M.ensure_vars({
+        config_spec("echandia_deploy_host"),
+        config_spec("echandia_deploy_arch"),
+        config_spec("echandia_bcu_dev_accounts"),
+    }, function(v)
+        local cmd = string.format(
+            "%s/deploy_bcu.sh %s -s %s -a %s",
+            SCRIPTS_DIR,
+            vim.fn.shellescape(v.echandia_deploy_host),
+            vim.fn.shellescape(cwd),
+            vim.fn.shellescape(v.echandia_deploy_arch)
+        )
+        if v.echandia_bcu_dev_accounts == "true" then
+            cmd = cmd .. " -d"
+        end
+        M.run_in_float(cmd)
+    end)
+end
+
 function M.deploy()
     local repo = M.detect_repo()
-    if repo ~= "bms" and repo ~= "escu" then
-        notify_err("Deploy: not in a bms or escu repo")
+    local cwd = vim.fn.getcwd()
+    if repo == "bcu" then
+        deploy_bcu(cwd)
         return
     end
-    local cwd = vim.fn.getcwd()
+    if repo ~= "bms" and repo ~= "escu" then
+        notify_err("Deploy: not in a bms, escu or bcu repo")
+        return
+    end
     local version_var = "echandia_" .. repo .. "_version"
 
     M.ensure_var("echandia_deploy_host", "Deploy host: ", "", function(host)
@@ -502,7 +527,13 @@ function M.build(after)
 
     if repo == "bcu" then
         M.ensure_build_mode("bcu", function()
-            run_build(string.format("%s/build_bcu.sh -s %s", SCRIPTS_DIR, vim.fn.shellescape(cwd)))
+            M.ensure_var("echandia_bcu_dev_accounts", "HMI dev accounts, -tags dev (true | false): ", "true", function(dev)
+                local cmd = string.format("%s/build_bcu.sh -s %s", SCRIPTS_DIR, vim.fn.shellescape(cwd))
+                if dev == "true" then
+                    cmd = cmd .. " -d"
+                end
+                run_build(cmd)
+            end)
         end)
     elseif repo == "bms" then
         M.ensure_build_mode("bms", function(mode)
@@ -997,7 +1028,7 @@ M.keymaps = {
     { lhs = "eb", fn = M.build,             repos = { "bms", "escu", "sil", "bcu" }, desc = "Echandia build" },
     { lhs = "eB", fn = M.build_builder,     repos = { "escu" },               desc = "Echandia build firmware builder image (escu)" },
     { lhs = "ec", fn = M.clean,             repos = { "bms" },                desc = "Echandia clean publish output (bms)" },
-    { lhs = "ed", fn = M.deploy,            repos = { "bms", "escu" },        desc = "Echandia deploy" },
+    { lhs = "ed", fn = M.deploy,            repos = { "bms", "escu", "bcu" }, desc = "Echandia deploy" },
     { lhs = "el", fn = M.launch,            repos = { "bms", "escu", "sil", "bcu" }, desc = "Echandia launch" },
     { lhs = "eL", fn = M.build_and_launch,  repos = { "bms", "escu", "sil", "bcu" }, desc = "Echandia build and launch" },
     { lhs = "eg", fn = M.generate_embedded, repos = { "bms", "escu" },        desc = "Echandia generate embedded" },
