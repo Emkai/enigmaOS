@@ -113,3 +113,9 @@ hl.config({
         disable_splash_rendering  = true,
     },
 })
+
+hl.config({
+    render = {
+        cm_auto_hdr = 0,
+    },
+})
