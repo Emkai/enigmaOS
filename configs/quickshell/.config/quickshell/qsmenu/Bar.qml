@@ -429,9 +429,9 @@ done`, "bash", root.nvidiaPoll ? "1" : "0"]
             conn_type=$(nmcli -t -f type,state,connection dev status 2>/dev/null | grep -E '^(wifi|ethernet):connected:' | head -n1 | cut -d: -f1)
             printf 'TYPE\\t%s\\n' "\${conn_type:-none}"
             printf 'RADIO\\t%s\\n' "$(nmcli radio wifi 2>/dev/null)"
-            nmcli -t -f type,state,device dev status 2>/dev/null | grep '^ethernet:connected:' | cut -d: -f3 | while read -r dev; do
+            nmcli -t -f type,state,device dev status 2>/dev/null | grep -E '^ethernet:(connected|connecting)' | while IFS=: read -r _ state dev; do
                 gw=$(ip -4 route list default dev "$dev" 2>/dev/null | awk '/via/{print $3; exit}')
-                printf 'ETH\\t%s\\t%s\\n' "$dev" "\${gw:-?}"
+                printf 'ETH\\t%s\\t%s\\t%s\\n' "$dev" "\${gw:-?}" "\${state%% *}"
                 # One line per address; the kernel flags DHCP-leased addresses
                 # "dynamic" (finite lease lifetime), statics are permanent.
                 ip -4 -o addr show dev "$dev" scope global 2>/dev/null | awk '{
@@ -476,7 +476,7 @@ done`, "bash", root.nvidiaPoll ? "1" : "0"]
                     const p = line.split("\t");
                     if (p[0] === "TYPE") kind = p[1];
                     else if (p[0] === "RADIO") root.wifiRadio = p[1] === "enabled";
-                    else if (p[0] === "ETH") wired.push({ dev: p[1], gw: p[2], addrs: [] });
+                    else if (p[0] === "ETH") wired.push({ dev: p[1], gw: p[2], connecting: p[3] === "connecting", addrs: [] });
                     else if (p[0] === "ETHADDR") {
                         const w = wired.find(x => x.dev === p[1]);
                         if (w) w.addrs.push({ cidr: p[2], kind: p[3] });
@@ -3474,7 +3474,7 @@ done`, "bash", root.nvidiaPoll ? "1" : "0"]
                             width: parent.width
                             spacing: 4
                             bottomPadding: 6
-                            SectionLabel { text: "WIRED · " + modelData.dev; topPadding: index > 0 ? 6 : 0 }
+                            SectionLabel { text: "WIRED · " + modelData.dev + (modelData.connecting ? " · CONNECTING" : ""); topPadding: index > 0 ? 6 : 0 }
                             Repeater {
                                 model: modelData.addrs
                                 delegate: Row {
